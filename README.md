@@ -1,5 +1,7 @@
 # Polymarket Unusual Bet Detector
 
+English | [简体中文](README.zh-CN.md)
+
 Flags large Polymarket bets that look out of place for the wallet making them,
 then checks, once markets settle, whether flagged bets actually did better than
 everything else.
@@ -77,7 +79,7 @@ given then.
 
 Most large bets come from established wallets at ordinary prices and cannot
 reach 60 whatever the remaining checks say. Those are screened out after one
-cheap lookup. In a first run on real data that was about 80% of bets.
+cheap lookup. Over the five weeks above that was 85% of bets.
 
 ## Validation
 
@@ -87,12 +89,15 @@ at 20c should win 20% of the time, so the headline number is the mean of
 (settlement value - entry price) per share. In a well-priced market it is about
 zero.
 
-Bets on the same market settle together, so confidence intervals resample whole
-markets (cluster bootstrap) rather than individual bets.
+Bets on the same event settle together: one game has a winner market, a spread
+and a total, and one election has a market per candidate. Confidence intervals
+therefore resample whole events (cluster bootstrap) rather than individual bets,
+and every result is also reported without its single most influential event.
 
 Limits: bets are judged held to settlement even if the wallet sold earlier; only
-settled markets count, which favours short-lived ones; fees and slippage are
-ignored; holder rank is unavailable for backfilled bets.
+settled markets count, which favours short-lived ones; this comparison ignores
+fees and slippage (the `follow` command adds them); holder rank is unavailable
+for backfilled bets.
 
 ## Run it
 
@@ -116,6 +121,9 @@ environment is enough: `conda create -n polymarket python=3.12`, then
 
 Other commands: `scan --once`, `serve --no-scan`, `report --json`, `peek`.
 
+Settings live in `insider_detector/config.py`. To override any of them, create a
+`config.json` next to this file, for example `{"min_bet_usd": 5000, "flag_threshold": 70}`.
+
 ## Polymarket US overlap
 
 Detection needs wallet-level data, which only the international venue
@@ -126,9 +134,6 @@ Polymarket US (game slugs are identical on both venues; other events are matched
 on an identical title). For game-winner markets, where the side can be matched
 exactly, it re-prices each bet at what Polymarket US displayed 60 seconds later
 and adds the US taker fee, `coefficient x price x (1 - price)` per contract.
-
-Settings live in `insider_detector/config.py`. To override any of them, create a
-`config.json` next to this file, for example `{"min_bet_usd": 5000, "flag_threshold": 70}`.
 
 ## Layout
 
@@ -151,3 +156,7 @@ The five checks and their point bands follow the open-source detector spec by
 OngPredicts (github.com/Ong-pogs/polymarket-insider-detector-bot). This version
 uses Polymarket's own free API instead of a paid data provider, scores wallets
 as of the bet, and adds the settlement validation.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
