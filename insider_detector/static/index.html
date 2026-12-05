@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unusual Bet Detector</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --line: #e2e5ea; --text: #1b1f27; --muted: #667085;
+    --accent: #2f6fed; --flag: #c2410c; --flag-bg: #fff1e8; --good: #15803d; --bad: #b42318;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1218; --panel: #171b23; --line: #272d38; --text: #e6e9ef; --muted: #8b95a7;
+      --accent: #6ea0ff; --flag: #fb923c; --flag-bg: #2b1a0e; --good: #4ade80; --bad: #f87171;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 20px 28px 0; }
+  h1 { margin: 0; font-size: 20px; }
+  .tagline { color: var(--muted); margin: 2px 0 16px; }
+  .stats { display: flex; flex-wrap: wrap; gap: 12px; padding: 0 28px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+          padding: 10px 16px; min-width: 120px; }
+  .stat b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  nav { display: flex; gap: 4px; padding: 20px 28px 0; border-bottom: 1px solid var(--line); }
+  nav button { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted);
+               font: inherit; padding: 8px 12px; cursor: pointer; }
+  nav button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  main { padding: 20px 28px 48px; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel);
+          border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  tr.bet { cursor: pointer; }
+  tr.bet:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+  tr:last-child td { border-bottom: 0; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px;
+          font-weight: 600; font-variant-numeric: tabular-nums; border: 1px solid var(--line); }
+  .pill.flag { color: var(--flag); background: var(--flag-bg); border-color: transparent; }
+  .muted { color: var(--muted); }
+  .good { color: var(--good); } .bad { color: var(--bad); }
+  .detail td { background: color-mix(in srgb, var(--line) 35%, transparent); }
+  .checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+  .check { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+  .check .pts { float: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .check small { display: block; color: var(--muted); }
+  .links { margin-top: 10px; display: flex; gap: 16px; flex-wrap: wrap; }
+  a { color: var(--accent); }
+  .note { color: var(--muted); margin: 10px 0 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+          padding: 14px 18px; margin-bottom: 16px; }
+  .card h2 { margin: 0 0 6px; font-size: 15px; }
+  ul { margin: 6px 0 0; padding-left: 20px; }
+  footer { color: var(--muted); padding: 0 28px 28px; }
+  .empty { padding: 28px; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Unusual Bet Detector</h1>
+  <p class="tagline">Flags unusual Polymarket bets. A pattern, not proof. <span id="scan"></span></p>
+</header>
+<section class="stats" id="stats"></section>
+<nav id="tabs">
+  <button data-tab="flagged" class="on">Flagged bets</button>
+  <button data-tab="all">All checked bets</button>
+  <button data-tab="validation">Validation</button>
+  <button data-tab="scoring">How it scores</button>
+</nav>
+<main id="main"></main>
+<footer>A flag marks a pattern worth a second look. It isn't evidence that anyone did anything wrong.</footer>
+
+<script>
+const OUTSIDE_TOP = 1e6;
+let tab = "flagged", summary = null;
+
+function el(tag, attrs = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v; else if (k === "text") node.textContent = v; else node.setAttribute(k, v);
+  }
+  for (const kid of kids) if (kid != null) node.append(kid);   // strings become text nodes: no HTML injection
+  return node;
+}
+const usd = x => "$" + Math.round(x).toLocaleString("en-US");
+const cents = x => (x * 100).toFixed(1) + "¢";
+const pct = (x, signed) => x == null ? "n/a" : (signed && x > 0 ? "+" : "") + (x * 100).toFixed(1) + "%";
+const signedCents = x => x == null ? "n/a" : (x > 0 ? "+" : "") + (x * 100).toFixed(1) + "¢";
+const when = ts => new Date(ts * 1000).toLocaleString(undefined, {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
+const short = w => w.slice(0, 6) + "…" + w.slice(-4);
+const get = path => fetch(path).then(r => r.json());
+
+function checkValue(c) {
+  if (!c.available) return "unavailable";
+  const v = c.value;
+  switch (c.key) {
+    case "new_wallet": return v.toFixed(1) + " days";
+    case "thin_history": return v + (v === 1 ? " market" : " markets");
+    case "concentration": return pct(v);
+    case "longshot": return cents(v);
+    case "top_holder": return v >= OUTSIDE_TOP ? "not among listed holders" : "#" + v;
+  }
+  return String(v);
+}
+
+function resultCell(b) {
+  if (!b.resolved) return el("span", {class: "muted", text: "open"});
+  const won = b.final_price >= 0.999, lost = b.final_price <= 0.001;
+  return el("span", {class: won ? "good" : lost ? "bad" : "", text: won ? "won" : lost ? "lost" : "settled " + cents(b.final_price)});
+}
+
+function detailRow(b) {
+  const checks = el("div", {class: "checks"}, ...b.checks.map(c =>
+    el("div", {class: "check"},
+      el("span", {class: "pts" + (c.available ? "" : " muted"), text: c.available ? c.points + " / " + c.max_points : "– / " + c.max_points}),
+      el("b", {text: c.label}),
+      el("div", {text: checkValue(c)}),
+      el("small", {text: c.unit}))));
+  const links = el("div", {class: "links"},
+    el("a", {href: "https://polymarket.com/profile/" + encodeURIComponent(b.wallet), target: "_blank", rel: "noopener", text: "Wallet " + short(b.wallet)}),
+    el("a", {href: "https://polymarket.com/event/" + encodeURIComponent(b.event_slug || b.slug), target: "_blank", rel: "noopener", text: "Market page"}),
+    el("span", {class: "muted", text: `${b.n_fills} fill${b.n_fills === 1 ? "" : "s"} · ${Math.round(b.shares).toLocaleString("en-US")} shares · ${b.points} of ${b.max_available} checkable points · source: ${b.source}`}));
+  const cell = el("td", {colspan: "8"}, checks, links);
+  for (const n of b.notes) cell.append(el("p", {class: "note", text: "Note: " + n}));
+  return el("tr", {class: "detail"}, cell);
+}
+
+function betsTable(bets) {
+  if (!bets.length) return el("div", {class: "empty", text: "Nothing here yet. Run a scan or a backfill."});
+  const head = el("tr", {}, ...[["Score", "num"], ["Market", ""], ["Outcome", ""], ["Bet", "num"], ["Avg price", "num"], ["Trader", ""], ["Last fill", ""], ["Result", ""]]
+    .map(([t, c]) => el("th", {class: c, text: t})));
+  const body = el("tbody");
+  for (const b of bets) {
+    const scoreText = b.status === "screened" ? "≤ " + b.score : String(b.score);
+    const row = el("tr", {class: "bet"},
+      el("td", {class: "num"}, el("span", {class: "pill" + (b.flagged ? " flag" : ""), text: scoreText})),
+      el("td", {text: b.title || "(untitled market)"}),
+      el("td", {text: b.outcome || ""}),
+      el("td", {class: "num", text: usd(b.usd)}),
+      el("td", {class: "num", text: cents(b.avg_price)}),
+      el("td", {text: b.name || short(b.wallet)}),
+      el("td", {class: "muted", text: when(b.last_ts)}),
+      el("td", {}, resultCell(b)));
+    row.addEventListener("click", () => {
+      if (row.nextSibling && row.nextSibling.classList.contains("detail")) row.nextSibling.remove();
+      else row.after(detailRow(b));
+    });
+    body.append(row);
+  }
+  return el("table", {}, el("thead", {}, head), body);
+}
+
+function groupRow(name, g) {
+  if (!g.n) return el("tr", {}, el("td", {text: name}), el("td", {class: "num", text: "0"}), el("td", {colspan: "6", class: "muted", text: "no settled bets yet"}));
+  const ci = g.mean_excess_ci95, sci = g.informed_share_ci95;
+  return el("tr", {},
+    el("td", {text: name}), el("td", {class: "num", text: g.n.toLocaleString("en-US")}), el("td", {class: "num", text: g.events.toLocaleString("en-US")}),
+    el("td", {class: "num", text: pct(g.win_rate)}), el("td", {class: "num", text: cents(g.mean_entry_price)}),
+    el("td", {class: "num " + (ci && ci[0] > 0 ? "good" : ci && ci[1] < 0 ? "bad" : ""), text: signedCents(g.mean_excess)}),
+    el("td", {class: "num muted", text: ci ? `${signedCents(ci[0])} to ${signedCents(ci[1])}` : "n/a"}),
+    el("td", {class: "num", text: pct(g.informed_share, true) + (sci ? ` (${pct(sci[0], true)} to ${pct(sci[1], true)})` : "")}));
+}
+
+function diffText(d) {
+  if (!d) return "Not enough settled markets in both groups yet to compare them.";
+  const range = `95% interval ${signedCents(d.ci95[0])} to ${signedCents(d.ci95[1])}`;
+  if (d.ci_excludes_zero) return `Difference: ${signedCents(d.mean_excess_diff)} per share (${range}).`;
+  return `No detectable difference: ${signedCents(d.mean_excess_diff)} per share, and the ${range} includes zero.`;
+}
+
+function looText(loo) {
+  if (!loo) return "";
+  return ` Without its most influential event (${loo.event}, ${loo.bets_dropped} bets), flagged bets average ${signedCents(loo.mean_excess_without)} per share.`;
+}
+
+function statsTable(rows) {
+  const head = el("tr", {}, ...[["Group", ""], ["Bets", "num"], ["Events", "num"], ["Win rate", "num"], ["Avg price", "num"], ["Excess / share", "num"], ["95% interval", "num"], ["Informed share", "num"]]
+    .map(([t, c]) => el("th", {class: c, text: t})));
+  return el("div", {style: "overflow-x:auto"}, el("table", {}, el("thead", {}, head), el("tbody", {}, ...rows)));
+}
+
+function section(title, note, table) {
+  return el("div", {style: "margin-top:20px"}, el("h2", {style: "font-size:15px;margin:0 0 4px", text: title}),
+    note ? el("p", {class: "note", style: "margin:0 0 8px", text: note}) : null, table);
+}
+
+function validationView(rep) {
+  const wrap = el("div");
+  wrap.append(el("div", {class: "card"}, el("h2", {text: "Did flagged bets do better once markets settled?"}),
+    el("div", {text: "Flagged versus everything else: " + diffText(rep.difference) + looText(rep.flagged_leave_one_out)}),
+    el("p", {class: "note", text: `${rep.settled_bets.toLocaleString("en-US")} of ${rep.counts.bets.toLocaleString("en-US")} checked bets have settled. "Excess" is settlement value minus the price paid, per share; about zero in a well-priced market. "Informed share" is the share of bets that would have to be sure winners to explain the excess. Green or red marks an interval that excludes zero.`})));
+  wrap.append(statsTable([groupRow("Flagged", rep.flagged), groupRow("Not flagged", rep.not_flagged)]));
+  for (const cat of rep.by_category)
+    wrap.append(section(cat.label, diffText(cat.difference) + looText(cat.flagged_leave_one_out), statsTable([groupRow("Flagged", cat.flagged), groupRow("Not flagged", cat.not_flagged)])));
+  wrap.append(section("By score", "Fully scored bets by score band, plus the bets screened out early.",
+    statsTable(rep.by_score.map(b => groupRow(/^\d/.test(b.bucket) ? "Score " + b.bucket : "Screened out early", b)))));
+  wrap.append(section("By check", "Fully scored bets where the check could be run: those that earned points on it versus those that earned none.",
+    statsTable(rep.by_check.flatMap(c => [groupRow(c.label + ": points", c.earned), groupRow(c.label + ": none", c.none)]))));
+  const us = rep.us_overlap;
+  if (us && us.settled_bets) {
+    const l = us.listed_on_us, x = us.exact_contract, gap = x.mean_us_minus_intl_price_flagged;
+    wrap.append(section("Events also listed on Polymarket US",
+      `${l.bets.toLocaleString("en-US")} of ${us.settled_bets.toLocaleString("en-US")} settled bets (${l.flagged} of ${us.settled_flagged} flagged) were in events Polymarket US also listed. International prices. ` + diffText(us.event_level.difference) + looText(us.event_level.flagged_leave_one_out),
+      statsTable([groupRow("Flagged", us.event_level.flagged), groupRow("Not flagged", us.event_level.not_flagged)])));
+    wrap.append(section("The exact same contract on Polymarket US (game winners)",
+      `${x.bets.toLocaleString("en-US")} bets (${x.flagged} flagged) could be matched to the same side of the same market. Re-priced at what Polymarket US showed ${us.delay_seconds}s after each bet, plus its taker fee. ` + diffText(x.at_us_price_after_fee.difference) + looText(x.at_us_price_after_fee.flagged_leave_one_out) + (gap == null ? "" : ` For flagged bets the US price was ${signedCents(gap)} against the international entry price on average.`),
+      statsTable([groupRow("Flagged, US price + fee", x.at_us_price_after_fee.flagged), groupRow("Not flagged, US price + fee", x.at_us_price_after_fee.not_flagged),
+                  groupRow("Flagged, international price", x.at_intl_price.flagged), groupRow("Not flagged, international price", x.at_intl_price.not_flagged)])));
+  }
+  const fo = rep.follow;
+  if (fo) {
+    const mins = d => d.delay_seconds < 3600 ? (d.delay_seconds / 60) + " min" : (d.delay_seconds / 3600) + " h";
+    const rows = [groupRow("Flagged, at the wallet's own price", fo.at_entry.flagged), groupRow("Not flagged, at the wallet's own price", fo.at_entry.not_flagged)];
+    for (const d of fo.by_delay) rows.push(groupRow(`Flagged, copied ${mins(d)} later`, d.follow.flagged), groupRow(`Not flagged, copied ${mins(d)} later`, d.follow.not_flagged));
+    wrap.append(section("Copying the bets afterwards",
+      `Each bet re-priced at the displayed price some time after its last fill, plus a ${signedCents(fo.half_spread).replace("+", "")} spread cushion and a taker fee of ${fo.fee_rate} x price x (1 - price). All ${fo.flagged_bets} settled flagged bets against a sample of ${fo.control_bets.toLocaleString("en-US")} others. Five minutes later: ` + diffText(fo.by_delay[0].follow.difference) + looText(fo.by_delay[0].follow.flagged_leave_one_out),
+      statsTable(rows)));
+  }
+  const le = rep.learn;
+  if (le && le.enough_data) {
+    const t = le.test;
+    const weights = el("table", {}, el("thead", {}, el("tr", {}, el("th", {text: "Feature"}), el("th", {class: "num", text: "Odds of winning, beyond the price"}))),
+      el("tbody", {}, ...le.weights.map(w => el("tr", {}, el("td", {text: w.label}), el("td", {class: "num " + (w.odds_multiplier > 1.05 ? "good" : w.odds_multiplier < 0.95 ? "bad" : ""), text: "x" + w.odds_multiplier.toFixed(2)})))));
+    wrap.append(section("Weights learned from the data",
+      `Fit on ${le.train_bets.toLocaleString("en-US")} earlier bets, tested on ${le.test_bets.toLocaleString("en-US")} later bets in events the fit never saw.`, weights));
+    wrap.append(section("Out-of-sample test",
+      `The original rule's flags against the same number of top-ranked bets under the learned weights. Original rule: ` + diffText(t.rule_vs_rest) + " Learned weights: " + diffText(t.learned_vs_rest),
+      statsTable([groupRow("All test bets", t.all), groupRow("Original rule: flagged", t.rule_flagged), groupRow(`Learned weights: top ${t.flag_budget}`, t.learned_flagged),
+                  ...t.by_model_rank.map(f => groupRow("Model rank: " + f.rank, f))])));
+  }
+  wrap.append(el("div", {class: "card", style: "margin-top:20px"}, el("h2", {text: "What this cannot tell you"}),
+    el("ul", {}, ...rep.caveats.map(c => el("li", {text: c})))));
+  return wrap;
+}
+
+function scoringView(s) {
+  const labels = {new_wallet: ["New wallet", "days from the wallet's first activity to its first buy on this outcome", v => "≤ " + v + " days"],
+    thin_history: ["Thin history", "markets the wallet had traded up to the bet", v => "≤ " + v + " markets"],
+    concentration: ["All-in on one market", `share of the wallet's buy dollars over the previous ${s.settings.concentration_lookback_days} days that went into this market`, v => "≥ " + pct(v)],
+    longshot: ["Long-shot price", "value-weighted average entry price", v => "≤ " + cents(v)],
+    top_holder: ["Top holder", `rank among the top ${s.settings.holders_limit} holders of the same outcome (fresh bets only)`, v => v === 1 ? "#1" : "top " + v]};
+  const wrap = el("div");
+  wrap.append(el("div", {class: "card"}, el("h2", {text: "How a bet is scored"}),
+    el("div", {text: `Buys of at least ${usd(s.settings.min_bet_usd)} by one wallet on one outcome are grouped into a bet and run through five checks worth 100 points. The score is points earned over points that could be checked, times 100. A bet is flagged at ${s.settings.flag_threshold} or more. A check that could not be run is shown as unavailable and left out of both sides of that fraction.`})));
+  for (const [key, spec] of Object.entries(s.bands)) {
+    const [name, what, fmt] = labels[key];
+    wrap.append(el("div", {class: "card"}, el("h2", {text: `${name} · up to ${spec.max_points} points`}), el("div", {class: "muted", text: what}),
+      el("ul", {}, ...spec.bands.map(([limit, pts]) => el("li", {text: `${fmt(limit)}: ${pts} points`})))));
+  }
+  return wrap;
+}
+
+async function render() {
+  const main = document.getElementById("main");
+  let view;
+  main.replaceChildren(el("div", {class: "empty", text: "Loading…"}));
+  try {
+    if (tab === "flagged") view = betsTable(await get("/api/bets?view=flagged&limit=1000"));
+    else if (tab === "all") view = betsTable(await get("/api/bets?view=all&limit=1000"));
+    else if (tab === "validation") view = validationView(await get("/api/report"));
+    else view = scoringView(summary);
+  } catch (err) {
+    view = el("div", {class: "empty", text: "Could not load data: " + err.message});
+  }
+  main.replaceChildren(view);
+}
+
+async function refreshSummary() {
+  summary = await get("/api/summary");
+  const c = summary.counts;
+  const items = [["Flagged", c.flagged], ["Bets checked", c.bets], ["Fully scored", c.scored], ["Settled", c.resolved], ["Markets", c.markets], ["Wallets", c.wallets], ["Fills read", c.fills]];
+  document.getElementById("stats").replaceChildren(...items.map(([label, n]) =>
+    el("div", {class: "stat"}, el("b", {text: n.toLocaleString("en-US")}), el("span", {text: label}))));
+  document.getElementById("scan").textContent = summary.last_scan_at ? "Last live scan " + when(summary.last_scan_at) + "." : "No live scan yet.";
+}
+
+document.getElementById("tabs").addEventListener("click", e => {
+  if (!e.target.dataset.tab) return;
+  tab = e.target.dataset.tab;
+  for (const b of e.currentTarget.children) b.classList.toggle("on", b === e.target);
+  render();
+});
+refreshSummary().then(render);
+setInterval(refreshSummary, 30000);
+</script>
+</body>
+</html>
